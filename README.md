@@ -8,6 +8,22 @@ Copier le dossier `ProcMeter/` dans `World of Warcraft\_forever_\Interface\AddOn
 
 Le compteur de dégâts de Blizzard doit être activé (il sert au DPS et au contrôle des procs).
 
+## À tester en jeu (premier essai)
+
+L'addon n'a pas encore tourné dans le jeu. Le point à vérifier : le proc arrive-t-il bien dans la même image que le coup qui l'a déclenché ?
+
+1. Tapez `/procs debug` **avant** le premier combat.
+2. Jouez seul, gardez le mob en cible, évitez Griffure (son saignement compte comme des coups).
+3. Après quelques combats, notez :
+   - les lignes « proc vu » dans le chat ;
+   - la note en bas du panneau, s'il y en a une ;
+   - les erreurs BugSack, s'il y en a.
+4. Signalez aussi si le panneau reste vide ou si le DPS manque : ce serait le signe que le compteur de dégâts de Blizzard n'est pas lisible.
+
+Comment lire le résultat :
+- des lignes « proc vu » apparaissent et le panneau ne signale rien en bas : la méthode fonctionne ;
+- le panneau indique que le compteur voit des dégâts de proc non détectés : l'hypothèse de la même image est fausse, il faut changer de méthode.
+
 ## Le panneau
 
 - **En-tête** : l'arme en main et l'effet « chance quand vous touchez » suivi.
