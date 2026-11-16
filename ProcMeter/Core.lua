@@ -12,9 +12,11 @@
        * un coup physique qui touche la cible = un événement WOUND d'école physique ;
        * un proc « chance quand vous touchez » arrive dans la même image que le coup qui l'a
          déclenché : deux coups physiques dans la même image = un coup + un proc ;
-       * après le combat, le compteur de Blizzard sert de contrôle : 0 dégât de proc → les
-         paires vues étaient des coïncidences (on les annule) ; des dégâts de proc sans paire
-         vue → signalé dans le pied du panneau.
+       * ces paires ne sont qu'une estimation en direct (des coups rapprochés se confondent,
+         des procs arrivent dans une autre image). Après le combat, le compteur de Blizzard
+         donne les dégâts exacts du proc ; un proc frappant toujours à peu près pareil, le
+         nombre réel de procs = dégâts de proc / dégâts d'un proc (référence apprise sur les
+         combats où les paires vues correspondent au compteur).
      Limites : jouez seul (les coups des autres sur votre cible comptent aussi) et seule votre
      cible est suivie. Les saignements (Griffure, Rake) comptent comme des coups.
 ]]
@@ -25,6 +27,11 @@ local ADDON, ns = ...
 ---------------------------------------------------------------------------
 local IsSecret = issecretvalue or function() return false end
 local function Readable(v) if v ~= nil and not IsSecret(v) then return v end end
+local function Show(v)
+    if v == nil then return "nil" end
+    if IsSecret(v) then return "<secret>" end
+    return tostring(v)
+end
 local function Safe(fn, ...)
     if not fn then return nil end
     local ok, a, b, c, d = pcall(fn, ...)
@@ -61,20 +68,51 @@ local function SpellName(id)
     if GetSpellInfo then return (Safe(GetSpellInfo, id)) end
 end
 
+-- Le client récent range ces fonctions dans C_Item ; les globales peuvent ne plus exister.
+local GetItemInfoFn  = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+local GetItemSpellFn = (C_Item and C_Item.GetItemSpell) or GetItemSpell
+
+-- Début de la ligne « Chance quand vous touchez : » de l'infobulle, dans la langue du client
+local PROC_PREFIXES = { ITEM_SPELL_TRIGGER_ONPROC, "Chances quand vous touchez", "Chance on hit" }
+
+-- Ligne « chance quand vous touchez » de l'infobulle de l'arme en main : texte, et sort s'il est fourni
+local function TooltipProc()
+    if not (C_TooltipInfo and C_TooltipInfo.GetInventoryItem) then return end
+    local ok, data = pcall(C_TooltipInfo.GetInventoryItem, "player", SLOT_MAINHAND)
+    if not ok or type(data) ~= "table" or type(Readable(data.lines)) ~= "table" then return end
+    for _, line in ipairs(data.lines) do
+        local text = Readable(line.leftText)
+        if type(text) == "string" then
+            for _, p in ipairs(PROC_PREFIXES) do
+                if p ~= "" and text:find(p, 1, true) then
+                    return text, Readable(line.spellID)
+                end
+            end
+        end
+    end
+end
+
 local function ReadWeapon()
     local link = Safe(GetInventoryItemLink, "player", SLOT_MAINHAND)
     if not link then return nil end
     local id = tonumber(link:match("item:(%d+)"))
     if not id then return nil end
     local w = { id = id, link = link }
-    local ok, name, _, quality, _, _, _, _, _, _, icon = pcall(GetItemInfo, link)
-    if ok then
-        w.name, w.quality, w.icon = Readable(name), Readable(quality), Readable(icon)
+    local name, quality, icon
+    if GetItemInfoFn then
+        local ok, n, _, q, _, _, _, _, _, _, ic = pcall(GetItemInfoFn, link)
+        if ok then name, quality, icon = Readable(n), Readable(q), Readable(ic) end
     end
-    w.icon = w.icon or Safe(GetInventoryItemTexture, "player", SLOT_MAINHAND)
-    local getSpell = (C_Item and C_Item.GetItemSpell) or GetItemSpell
-    local sName, sID = Safe(getSpell, link)
-    w.spellID, w.spellName = sID, sName or SpellName(sID)
+    -- le nom figure aussi dans le lien : « |h[Tranche-os]|h »
+    w.name = name or link:match("|h%[(.-)%]|h")
+    w.quality = quality or Safe(GetInventoryItemQuality, "player", SLOT_MAINHAND)
+    w.icon = icon or Safe(GetInventoryItemTexture, "player", SLOT_MAINHAND)
+    local sName, sID = Safe(GetItemSpellFn, link)
+    local tipText, tipSpell = TooltipProc()
+    w.spellID = sID or tipSpell
+    w.spellName = sName or SpellName(w.spellID)
+    w.procText = tipText
+    w.proc = (w.spellID or tipText) and true or nil
     return w
 end
 
@@ -90,7 +128,7 @@ local function WeaponStats(w)
         DB.weapons[w.id] = s
     end
     s.name, s.link, s.quality, s.icon = w.name or s.name, w.link, w.quality or s.quality, w.icon or s.icon
-    s.spellID, s.spellName = w.spellID, w.spellName
+    s.spellID, s.spellName, s.proc = w.spellID, w.spellName, w.proc
     return s
 end
 
@@ -174,14 +212,24 @@ local function FinishFight(f)
     f.time = (m and m.duration and m.duration > 0) and m.duration or max(f.stop - f.start, 1)
     if m and m.damage then f.damage = m.damage elseif f.liveOK and f.live > 0 then f.damage = f.live end
     if w.spellID and m and m.procDamage then
+        -- Le compteur de Blizzard donne les dégâts exacts du proc, et un proc fait toujours à peu
+        -- près les mêmes dégâts : le nombre de procs se déduit de leurs dégâts, en prenant comme
+        -- référence les combats où les paires vues correspondent au compteur. Les paires vues
+        -- dans une même image ne servent plus qu'à l'affichage pendant le combat.
         f.procDamage = m.procDamage
-        if m.procDamage == 0 and f.procs > 0 then
-            Debug(format("le compteur ne voit aucun dégât de proc : %d paire(s) annulée(s)", f.procs))
-            f.hits, f.procs = f.hits + f.procs, 0
-        elseif m.procDamage > 0 and f.procs == 0 then
-            f.unseen = true
-            Debug("le compteur voit des dégâts de proc, mais aucune paire n'a été vue")
+        local seen, physical = f.procs, f.hits + f.procs
+        local procs = 0
+        if m.procDamage > 0 then
+            local ref = (s.avgProcs or 0) > 0 and s.avgDmg / s.avgProcs or nil
+            if not ref and seen > 0 then ref = m.procDamage / seen end
+            procs = max(ref and round(m.procDamage / ref) or seen, 1)
+            if seen > 0 and procs == seen then
+                s.avgDmg, s.avgProcs = (s.avgDmg or 0) + m.procDamage, (s.avgProcs or 0) + seen
+            end
         end
+        procs = min(procs, physical)
+        Debug(format("dégâts de proc %s → %d proc(s) (%d vu(s) en combat)", Comma(m.procDamage, 0), procs, seen))
+        f.procs, f.hits = procs, physical - procs
     end
     if f.hits == 0 and not f.damage then return end      -- combat sans coup porté
     s.fights = s.fights + 1
@@ -189,7 +237,6 @@ local function FinishFight(f)
     s.hits, s.procs = s.hits + f.hits, s.procs + f.procs
     if f.damage then s.damage, s.dmgTime = s.damage + f.damage, s.dmgTime + f.time end
     if f.procDamage then s.procDamage, s.meterProcs = s.procDamage + f.procDamage, s.meterProcs + f.procs end
-    if f.unseen then s.unseen = s.unseen + 1 end
     s.last = time()
     dirty = true
 end
@@ -368,7 +415,8 @@ local function Render()
         f.icon:SetTexture(w.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
         f.title:SetText("|cff" .. (QUALITY[w.quality or 1] or "ffffff") .. (w.name or ("objet " .. w.id)) .. "|r")
         if w.spellID then f.sub:SetText("Effet suivi : |cffffffff" .. (w.spellName or ("sort " .. w.spellID)) .. "|r")
-        else f.sub:SetText("|cff7a7a7aPas d'effet « chance quand vous touchez »|r") end
+        elseif w.proc then f.sub:SetText("Effet suivi : |cffffffff« chances quand vous touchez »|r")
+        else f.sub:SetText("|cff7a7a7aPas d'effet « chances quand vous touchez »|r") end
     end
 
     local s = w and DB.weapons[w.id]
@@ -383,7 +431,7 @@ local function Render()
     local cShare = cf and cf.procDamage and cf.damage and cf.damage > 0 and cf.procDamage / cf.damage * 100
     -- Colonne « total »
     local sDps = s and s.dmgTime > 0 and s.damage / s.dmgTime
-    local sAvg = s and s.meterProcs > 0 and s.procDamage / s.meterProcs
+    local sAvg = s and (s.avgProcs or 0) > 0 and s.avgDmg / s.avgProcs
     local sShare = s and s.damage > 0 and s.procDamage > 0 and s.procDamage / s.damage * 100
 
     Fill(R.dps, Or(cDps or nil, function(v) return Comma(v) end), Or(sDps or nil, function(v) return Comma(v) end))
@@ -418,10 +466,10 @@ local function Render()
         if o then
             row.name:ClearAllPoints(); row.name:SetPoint("TOPLEFT", PAD, y)
             row.name:SetPoint("RIGHT", f, "RIGHT", -110, 0)
-            row.name:SetText("|cff" .. (QUALITY[o.quality or 1] or "ffffff") .. (o.name or "?") .. "|r")
+            row.name:SetText("|cff" .. (QUALITY[o.quality or 1] or "ffffff") .. (o.name or (o.link and o.link:match("|h%[(.-)%]|h")) or "?") .. "|r")
             row.val:ClearAllPoints(); row.val:SetPoint("TOPRIGHT", COL2, y)
             local dps = o.dmgTime > 0 and Comma(o.damage / o.dmgTime) or "—"
-            local ppm = o.spellID and PPM(o.procs, o.time)
+            local ppm = (o.proc or o.spellID) and PPM(o.procs, o.time)
             row.val:SetText(dps .. "  ·  " .. (ppm and Comma(ppm, 2) or "—"))
             row.name:Show(); row.val:Show()
             y = y - ROW
@@ -439,7 +487,7 @@ local function Render()
         or "Aucun combat avec cette arme pour l'instant")
     y = y - 14
     -- Précision du taux (intervalle de confiance à 95 %)
-    if s and s.hits > 0 and w and w.spellID then
+    if s and s.hits > 0 and w and w.proc then
         local p = s.procs / s.hits
         local half = 1.96 * sqrt(max(p * (1 - p), 0.0001) / s.hits) * 100
         local c = (half <= 1) and C_GOOD or (half <= 2.5) and C_GOLD or C_BAD
@@ -454,9 +502,6 @@ local function Render()
     local notes = {}
     if not (C_DamageMeter and C_DamageMeter.GetCombatSessionFromType) then
         notes[#notes + 1] = "Compteur de dégâts de Blizzard absent : DPS et contrôle des procs indisponibles."
-    end
-    if s and s.unseen > 0 then
-        notes[#notes + 1] = format("%d combat(s) où le compteur a vu des dégâts de proc non détectés : le taux est sous-estimé.", s.unseen)
     end
     if #notes == 0 then notes[1] = "Jouez seul et gardez l'ennemi en cible. /procs aide" end
     f.foot2:ClearAllPoints(); f.foot2:SetPoint("TOPLEFT", PAD, y)
@@ -509,7 +554,7 @@ ev:SetScript("OnEvent", function(self, event, a1, a2, a3, a4, a5)
     elseif event == "PLAYER_EQUIPMENT_CHANGED" then
         if a1 == SLOT_MAINHAND then RefreshWeapon() end
     elseif event == "GET_ITEM_INFO_RECEIVED" then
-        if weapon and (not weapon.name or not weapon.icon) then RefreshWeapon() end
+        if weapon and (not weapon.name or not weapon.icon or not weapon.proc) then RefreshWeapon() end
     elseif event == "PLAYER_LOGIN" then
         ProcMeterDB = ProcMeterDB or {}
         DB = ProcMeterDB
@@ -570,6 +615,29 @@ SlashCmdList.PROCMETER = function(msg)
             end
         end
         if not any then Print("aucune arme mesurée pour l'instant.") end
+    elseif cmd == "info" then
+        -- Diagnostic : ce que le client renvoie pour l'arme en main
+        local link = Safe(GetInventoryItemLink, "player", SLOT_MAINHAND)
+        Print("lien : " .. Show(link))
+        Print(format("API : C_Item.GetItemInfo %s, GetItemInfo %s, C_Item.GetItemSpell %s, GetItemSpell %s, C_TooltipInfo %s",
+            Show(C_Item and C_Item.GetItemInfo ~= nil), Show(GetItemInfo ~= nil),
+            Show(C_Item and C_Item.GetItemSpell ~= nil), Show(GetItemSpell ~= nil), Show(C_TooltipInfo ~= nil)))
+        if link and GetItemSpellFn then
+            local ok, a, b = pcall(GetItemSpellFn, link)
+            Print(format("GetItemSpell : %s, %s, %s", Show(ok), Show(a), Show(b)))
+        end
+        Print("préfixe cherché : " .. Show(ITEM_SPELL_TRIGGER_ONPROC))
+        if C_TooltipInfo and C_TooltipInfo.GetInventoryItem then
+            local ok, data = pcall(C_TooltipInfo.GetInventoryItem, "player", SLOT_MAINHAND)
+            if ok and type(data) == "table" and type(Readable(data.lines)) == "table" then
+                for i, line in ipairs(data.lines) do
+                    Print(format("%d. %s%s", i, Show(line.leftText),
+                        line.spellID and (" (sort " .. Show(line.spellID) .. ")") or ""))
+                end
+            else
+                Print("infobulle illisible : " .. Show(ok) .. " " .. Show(data))
+            end
+        end
     elseif cmd == "debug" then
         DB.debug = not DB.debug or nil
         Print("détail des procs dans le chat : " .. (DB.debug and "activé" or "désactivé"))
@@ -590,6 +658,7 @@ SlashCmdList.PROCMETER = function(msg)
         Print("/procs liste — résultats de toutes les armes dans le chat")
         Print("/procs reset — remettre l'arme en main à zéro (/procs reset tout : toutes les armes)")
         Print("/procs debug — écrire chaque proc détecté dans le chat")
+        Print("/procs info — diagnostic de l'arme en main (nom, effet, infobulle)")
         Print("/procs taille <%> — taille du panneau (100 par défaut)")
         Print("/procs position — remettre le panneau à sa place d'origine")
     end
