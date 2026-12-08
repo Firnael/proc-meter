@@ -1,3 +1,5 @@
+<img src="logo.png" alt="" width="96" align="right">
+
 # ProcMeter
 
 Addon WoW Forever : mesure le **taux de proc** de l'arme en main (par coup et par minute) et le **DPS**, arme par arme, pour comparer deux armes sur des données réelles.

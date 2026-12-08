@@ -6,6 +6,6 @@
 ## Author: Audron
 ## X-License: MIT
 ## SavedVariables: ProcMeterDB
-## IconTexture: Interface\Icons\INV_Spear_05
+## IconTexture: Interface\AddOns\ProcMeter\Media\Logo
 
 Core.lua
