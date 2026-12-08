@@ -2,8 +2,9 @@
 ## Title: |cffffd100Proc|rMeter
 ## Notes: Weapon proc rate (per hit and per minute) and DPS, per weapon, for WoW Forever.
 ## Notes-frFR: Taux de proc de l'arme (par coup et par minute) et DPS, arme par arme, pour WoW Forever.
-## Author: aburlot
 ## Version: 1.0.0
+## Author: Audron
+## X-License: MIT
 ## SavedVariables: ProcMeterDB
 ## IconTexture: Interface\Icons\INV_Spear_05
 

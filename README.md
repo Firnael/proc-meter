@@ -50,3 +50,7 @@ WoW Forever **ferme le journal de combat aux addons**. ProcMeter s'en passe :
 - Les **saignements** (Griffure…) comptent comme des coups : ils gonflent le nombre de coups et baissent un peu le taux par coup (pas les procs par minute).
 - Un proc **critique** compterait pour deux.
 - Contre des mobs d'armure très différente, l'arrondi peut se tromper d'un proc quand un combat en contient beaucoup.
+
+## Licence
+
+MIT, voir [LICENSE](LICENSE).
